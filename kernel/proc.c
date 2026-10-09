@@ -267,11 +267,22 @@ int fork(void) {
   return pid;
 }
 
+char *state_name(enum procstate s) {
+  static char *names[] = {
+    [UNUSED]   "UNUSED",
+    [SLEEPING] "SLEEPING",
+    [RUNNABLE] "RUNNABLE",
+    [RUNNING]  "RUNNING",
+    [ZOMBIE]   "ZOMBIE",
+  };
+  return names[s];
+}
+
 // Pass p's abandoned children to init.
 // Caller must hold p->lock.
 void reparent(struct proc *p) {
   struct proc *pp;
-
+  int count = 0;
   for (pp = proc; pp < &proc[NPROC]; pp++) {
     // this code uses pp->parent without holding pp->lock.
     // acquiring the lock first could cause a deadlock
@@ -287,9 +298,11 @@ void reparent(struct proc *p) {
       // the lock on one of init's children (pp). this is why
       // exit() always wakes init (before acquiring any locks).
       release(&pp->lock);
+      exit_info("proc %d exit, child %d, pid %d, name %s, state %s\n", p->pid, count++, pp->pid, pp->name, state_name(pp->state));
     }
   }
 }
+
 
 // Exit the current process.  Does not return.
 // An exited process remains in the zombie state
@@ -298,7 +311,6 @@ void exit(int status) {
   struct proc *p = myproc();
 
   if (p == initproc) panic("init exiting");
-
   // Close all open files.
   for (int fd = 0; fd < NOFILE; fd++) {
     if (p->ofile[fd]) {
@@ -337,7 +349,7 @@ void exit(int status) {
   acquire(&original_parent->lock);
 
   acquire(&p->lock);
-
+  exit_info("proc %d exit, parent pid %d, name %s, state %s\n", p->pid, p->parent->pid, p->parent->name, state_name(p->state));
   // Give any children to init.
   reparent(p);
 
@@ -346,7 +358,7 @@ void exit(int status) {
 
   p->xstate = status;
   p->state = ZOMBIE;
-
+  
   release(&original_parent->lock);
 
   // Jump into the scheduler, never to return.
@@ -356,7 +368,7 @@ void exit(int status) {
 
 // Wait for a child process to exit and return its pid.
 // Return -1 if this process has no children.
-int wait(uint64 addr) {
+int wait(uint64 addr, int flags) {
   struct proc *np;
   int havekids, pid;
   struct proc *p = myproc();
@@ -401,7 +413,14 @@ int wait(uint64 addr) {
     }
 
     // Wait for a child to exit.
-    sleep(p, &p->lock);  // DOC: wait-sleep
+    if (flags == 0)
+    {
+      sleep(p, &p->lock); // DOC: wait-sleep
+    }
+    else{
+      release(&p->lock);
+      return -1;
+    }
   }
 }
 
@@ -429,6 +448,10 @@ void scheduler(void) {
         // to release its lock and then reacquire it
         // before jumping back to us.
         p->state = RUNNING;
+        if (c->trace_next) {
+          exit_info("Next runnable process pid is %d and user pc is %p\n", p->pid, p->trapframe->epc);
+          c->trace_next = 0;
+        }
         c->proc = p;
         swtch(&c->context, &p->context);
 
@@ -469,13 +492,18 @@ void sched(void) {
 }
 
 // Give up the CPU for one scheduling round.
-void yield(void) {
+static void yield_internal(int trace_next) {
   struct proc *p = myproc();
   acquire(&p->lock);
   p->state = RUNNABLE;
+  if (trace_next) mycpu()->trace_next = 1;
   sched();
   release(&p->lock);
 }
+
+void yield(void) { yield_internal(0); }
+
+void yield_syscall(void) { yield_internal(1); }
 
 // A fork child's very first scheduling by scheduler()
 // will swtch to forkret.
