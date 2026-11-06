@@ -70,6 +70,49 @@ pagetable_t proc_kpagetable() {
   return pt;
 }
 
+// Share the user page table's level-0 page tables for addresses below PLIC.
+// Each level-1 PTE covers 2 MiB, so 0..PLIC requires 96 entries (0..95).
+#define USER_L1_SYNC_ENTRIES (PLIC >> PXSHIFT(1))
+
+void sync_pagetable(pagetable_t user_pt, pagetable_t kernel_pt) {
+  pte_t kernel_root_pte = kernel_pt[PX(2, 0)];
+  pte_t user_root_pte = user_pt[PX(2, 0)];
+
+  if ((kernel_root_pte & PTE_V) == 0 ||
+      (kernel_root_pte & (PTE_R | PTE_W | PTE_X)) != 0)
+    panic("sync_pagetable: kernel root");
+  pagetable_t kernel_level1 = (pagetable_t)PTE2PA(kernel_root_pte);
+
+  pagetable_t user_level1 = 0;
+  if (user_root_pte & PTE_V) {
+    if (user_root_pte & (PTE_R | PTE_W | PTE_X))
+      panic("sync_pagetable: user root");
+    user_level1 = (pagetable_t)PTE2PA(user_root_pte);
+  }
+
+  for (int i = 0; i < USER_L1_SYNC_ENTRIES; i++)
+    kernel_level1[i] = user_level1 ? user_level1[i] : 0;
+
+  sfence_vma();
+}
+
+// Remove the user page-table references shared by a private kernel table.
+// This only clears the kernel table's entries; the user page table remains
+// owned and is freed through the process's normal user-page-table path.
+void clear_user_mappings(pagetable_t kernel_pt) {
+  pte_t root_pte = kernel_pt[PX(2, 0)];
+  if ((root_pte & PTE_V) == 0)
+    return;
+  if ((root_pte & (PTE_R | PTE_W | PTE_X)) != 0)
+    panic("clear_user_mappings: kernel root");
+
+  pagetable_t level1 = (pagetable_t)PTE2PA(root_pte);
+  for (int i = 0; i < USER_L1_SYNC_ENTRIES; i++)
+    level1[i] = 0;
+
+  sfence_vma();
+}
+
 // Switch h/w page table register to the kernel's page table,
 // and enable paging.
 void kvminithart() {
@@ -399,21 +442,10 @@ int copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len) {
 // Copy len bytes to dst from virtual address srcva in a given page table.
 // Return 0 on success, -1 on error.
 int copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len) {
-  uint64 n, va0, pa0;
-
-  while (len > 0) {
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if (pa0 == 0) return -1;
-    n = PGSIZE - (srcva - va0);
-    if (n > len) n = len;
-    memmove(dst, (void *)(pa0 + (srcva - va0)), n);
-
-    len -= n;
-    dst += n;
-    srcva = va0 + PGSIZE;
-  }
-  return 0;
+  w_sstatus(r_sstatus() | SSTATUS_SUM);
+  int ret = copyin_new(pagetable, dst, srcva, len);
+  w_sstatus(r_sstatus() & ~SSTATUS_SUM);
+  return ret;
 }
 
 // Copy a null-terminated string from user to kernel.
@@ -421,38 +453,10 @@ int copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len) {
 // until a '\0', or max.
 // Return 0 on success, -1 on error.
 int copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max) {
-  uint64 n, va0, pa0;
-  int got_null = 0;
-
-  while (got_null == 0 && max > 0) {
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if (pa0 == 0) return -1;
-    n = PGSIZE - (srcva - va0);
-    if (n > max) n = max;
-
-    char *p = (char *)(pa0 + (srcva - va0));
-    while (n > 0) {
-      if (*p == '\0') {
-        *dst = '\0';
-        got_null = 1;
-        break;
-      } else {
-        *dst = *p;
-      }
-      --n;
-      --max;
-      p++;
-      dst++;
-    }
-
-    srcva = va0 + PGSIZE;
-  }
-  if (got_null) {
-    return 0;
-  } else {
-    return -1;
-  }
+  w_sstatus(r_sstatus() | SSTATUS_SUM);
+  int ret = copyinstr_new(pagetable, dst, srcva, max);
+  w_sstatus(r_sstatus() & ~SSTATUS_SUM);
+  return ret;
 }
 
 // check if use global kpgtbl or not

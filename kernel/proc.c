@@ -152,8 +152,10 @@ found:
 // including user pages.
 // p->lock must be held.
 static void freeproc(struct proc *p) {
-  if (p->k_pagetable)
+  if (p->k_pagetable) {
+    clear_user_mappings(p->k_pagetable);
     freepagetable(p->k_pagetable);
+  }
   p->k_pagetable = 0;
 
   if (p->trapframe) kfree((void *)p->trapframe);
@@ -225,6 +227,7 @@ void userinit(void) {
   // and data into it.
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
+  sync_pagetable(p->pagetable, p->k_pagetable);
 
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
@@ -253,6 +256,7 @@ int growproc(int n) {
     sz = uvmdealloc(p->pagetable, sz, sz + n);
   }
   p->sz = sz;
+  sync_pagetable(p->pagetable, p->k_pagetable);
   return 0;
 }
 
@@ -275,6 +279,7 @@ int fork(void) {
     return -1;
   }
   np->sz = p->sz;
+  sync_pagetable(np->pagetable, np->k_pagetable);
 
   np->parent = p;
 
