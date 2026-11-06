@@ -19,6 +19,19 @@ extern void forkret(void);
 static void wakeup1(struct proc *chan);
 static void freeproc(struct proc *p);
 
+// Free page-table pages belonging to a private kernel page table.
+static void freepagetable(pagetable_t pagetable) {
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+    if ((pte & PTE_V) == 0)
+      continue;
+    if ((pte & (PTE_R | PTE_W | PTE_X)) == 0)
+      freepagetable((pagetable_t)PTE2PA(pte));
+    pagetable[i] = 0;
+  }
+  kfree((void *)pagetable);
+}
+
 extern char trampoline[];  // trampoline.S
 
 // initialize the proc table at boot time.
@@ -35,8 +48,10 @@ void procinit(void) {
     char *pa = kalloc();
     if (pa == 0) panic("kalloc");
     uint64 va = KSTACK((int)(p - proc));
+    // 在全局中的映射
     kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
     p->kstack = va;
+    p->kstack_pa = (uint64)pa;
   }
   kvminithart();
 }
@@ -110,6 +125,19 @@ found:
     release(&p->lock);
     return 0;
   }
+  p->k_pagetable = proc_kpagetable();
+  if (p->k_pagetable == 0) {
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+  // Map this process's kernel stack into its private kernel page table.
+  if (mappages(p->k_pagetable, p->kstack, PGSIZE,
+               p->kstack_pa, PTE_R | PTE_W) < 0) {
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
 
   // Set up new context to start executing at forkret,
   // which returns to user space.
@@ -124,6 +152,10 @@ found:
 // including user pages.
 // p->lock must be held.
 static void freeproc(struct proc *p) {
+  if (p->k_pagetable)
+    freepagetable(p->k_pagetable);
+  p->k_pagetable = 0;
+
   if (p->trapframe) kfree((void *)p->trapframe);
   p->trapframe = 0;
   if (p->pagetable) proc_freepagetable(p->pagetable, p->sz);
@@ -136,6 +168,7 @@ static void freeproc(struct proc *p) {
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  
 }
 
 // Create a user page table for a given process,
@@ -430,7 +463,18 @@ void scheduler(void) {
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+
+        // 切换该进程的内核页表
+        if (p->k_pagetable == 0)
+          panic("scheduler: no kernel pagetable");
+        w_satp(MAKE_SATP(p->k_pagetable));
+        // 刷新TLB
+        sfence_vma();
+
         swtch(&c->context, &p->context);
+
+        // 进程切换回来后，切换回内核页表
+        kvminithart();
 
         // Process is done running for now.
         // It should have changed its p->state before coming back.

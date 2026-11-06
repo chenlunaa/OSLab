@@ -52,9 +52,21 @@ pagetable_t proc_kpagetable() {
 
   memset(pt, 0, PGSIZE);
 
-  if (mappages(pt, UART0, UART0, PGSIZE, PTE_R | PTE_W) != 0) panic("kvmmap");
-  if (mappages(pt, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W) != 0) panic("kvmmap");
-  
+  if (mappages(pt, UART0, PGSIZE, UART0, PTE_R | PTE_W) < 0)
+    panic("map uart");
+  if (mappages(pt, VIRTIO0, PGSIZE, VIRTIO0, PTE_R | PTE_W) < 0)
+    panic("map virtio");
+  if (mappages(pt, PLIC, 0x400000, PLIC, PTE_R | PTE_W) < 0)
+    panic("map plic");
+  if (mappages(pt, KERNBASE, (uint64)etext - KERNBASE,
+               KERNBASE, PTE_R | PTE_X) < 0)
+    panic("map kernel text");
+  if (mappages(pt, (uint64)etext, PHYSTOP - (uint64)etext,
+               (uint64)etext, PTE_R | PTE_W) < 0)
+    panic("map kernel data");
+  if (mappages(pt, TRAMPOLINE, PGSIZE,
+               (uint64)trampoline, PTE_R | PTE_X) < 0)
+    panic("map trampoline");
   return pt;
 }
 
