@@ -64,6 +64,10 @@ void kvminithart() {
 //   21..29 -- 9 bits of level-1 index.
 //   12..20 -- 9 bits of level-0 index.
 //    0..11 -- 12 bits of byte offset within the page.
+
+/**
+ * 获取到了虚拟地址对应的页表项的指针，如果不存在则根据alloc参数决定是否分配新的页表页。
+ */
 pte_t *walk(pagetable_t pagetable, uint64 va, int alloc) {
   if (va >= MAXVA) panic("walk");
 
@@ -95,6 +99,59 @@ uint64 walkaddr(pagetable_t pagetable, uint64 va) {
   if ((*pte & PTE_U) == 0) return 0;
   pa = PTE2PA(*pte);
   return pa;
+}
+
+static void vmprint_walk(pagetable_t pagetable, int level, uint64 va_prefix, int depth)
+{
+  for (int i = 0; i < 512; i++) {
+    pte_t pte = pagetable[i];
+    if ((pte & PTE_V) == 0)
+      continue;
+
+    // 把当前层的索引加入虚拟地址
+    uint64 va = va_prefix | ((uint64)i << (12 + 9 * level));
+
+    char prefix[64];
+    int len = 0;
+    for (int j = 0; j < depth && len + 5 < sizeof(prefix); j++) {
+      prefix[len++] = '|';
+      prefix[len++] = '|';
+      prefix[len++] = ' ';
+      prefix[len++] = ' ';
+      prefix[len++] = ' ';
+    }
+    prefix[len++] = '|';
+    prefix[len++] = '|';
+    prefix[len] = '\0';
+
+    if ((pte & (PTE_R | PTE_W | PTE_X)) == 0) {
+      uint64 child = PTE2PA(pte);
+      printf("%sidx: %d: pa: %p, flags: ----\n",
+             prefix, i, (void *)child);
+
+      if (level > 0)
+        vmprint_walk((pagetable_t)child, level - 1, va, depth + 1);
+    } else {
+      uint64 pa = PTE2PA(pte);
+
+      char flags[5] = {
+        (pte & PTE_R) ? 'r' : '-',
+        (pte & PTE_W) ? 'w' : '-',
+        (pte & PTE_X) ? 'x' : '-',
+        (pte & PTE_U) ? 'u' : '-',
+        '\0'
+      };
+
+      printf("%sidx: %d: va: %p -> pa: %p, flags: %s\n",
+             prefix, i, (void *)va, (void *)pa, flags);
+    }
+  }
+}
+
+
+void vmprint(pagetable_t pagetable) {
+  printf("page table %p\n", (void*)pagetable);
+  vmprint_walk(pagetable, 2, 0, 0);
 }
 
 // add a mapping to the kernel page table.
@@ -226,6 +283,7 @@ uint64 uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz) {
 }
 
 // Recursively free page-table pages.
+// 输入参数是一个页表的物理地址
 // All leaf mappings must already have been removed.
 void freewalk(pagetable_t pagetable) {
   // there are 2^9 = 512 PTEs in a page table.
