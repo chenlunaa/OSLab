@@ -12,7 +12,6 @@
 pagetable_t kernel_pagetable;
 
 extern char etext[];  // kernel.ld sets this to end of kernel code.
-
 extern char trampoline[];  // trampoline.S
 
 /*
@@ -43,6 +42,20 @@ void kvminit() {
   // map the trampoline for trap entry/exit to
   // the highest virtual address in the kernel.
   kvmmap(TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+}
+
+pagetable_t proc_kpagetable() {
+  pagetable_t pt;
+  pt = (pagetable_t)kalloc();
+  if (pt == 0)
+    return 0;
+
+  memset(pt, 0, PGSIZE);
+
+  if (mappages(pt, UART0, UART0, PGSIZE, PTE_R | PTE_W) != 0) panic("kvmmap");
+  if (mappages(pt, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W) != 0) panic("kvmmap");
+  
+  return pt;
 }
 
 // Switch h/w page table register to the kernel's page table,
